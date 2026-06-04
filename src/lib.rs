@@ -1,2 +1,2 @@
 //! Collection of lock-free buffer pools.
-pub mod exclusive_pool;
+pub mod unique_pool;

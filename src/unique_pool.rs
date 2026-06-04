@@ -1,4 +1,4 @@
-//! Thread-safe object pool for [`Send`] types with exclusive-ownership handles that return
+//! Thread-safe object pool for [`Send`] types with uniquely owned handles that return
 //! the objects to the pool automatically when dropped.
 //!
 //! The pool is backed by a lock-free MPMC bounded channel used as a freelist. Consequently,
@@ -12,8 +12,7 @@
 //!
 //! Minimal usage:
 //! ```
-//! use std::sync::Arc;
-//! use buffer_pools::exclusive_pool::Pool;
+//! use buffer_pools::unique_pool::Pool;
 //!
 //! let pool = Pool::new(4, || vec![0u8; 1024]);
 //! if let Some(mut buf) = pool.try_get() {
@@ -22,9 +21,8 @@
 //! ```
 //! Producer-consumer example:
 //! ```
-//! use buffer_pools::exclusive_pool::{Handle, Pool};
+//! use buffer_pools::unique_pool::{Handle, Pool};
 //! use crossbeam_channel::bounded;
-//! use std::sync::Arc;
 //!
 //! struct Object {
 //!     data: Vec<f32>,
@@ -96,14 +94,12 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 /// Fixed-capacity pool of reusable `T` values.
-///
-/// Wrap in [`Arc`] and call [`Pool::try_get`] on `&Arc<Self>` for shared access.
 pub struct Pool<T> {
     sender: Sender<T>,
     receiver: Receiver<T>,
 }
 
-/// Exclusive lease of one pooled object.
+/// Unique lease of one pooled object.
 ///
 /// [`Deref`] and [`DerefMut`] target `T`. On drop, the value is returned to the pool via
 /// `try_send`; if the freelist is full, the value is dropped instead.
