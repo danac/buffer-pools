@@ -86,10 +86,10 @@
 //!         });
 //!     }
 //! }
-
 //! ```
 
 use crossbeam_channel::{Receiver, Sender, bounded};
+use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -107,14 +107,14 @@ pub struct Pool<T> {
 /// `T` must be [`Send`] and `'static` so the handle can be moved across threads without
 /// borrowing stack data.
 pub struct Handle<T: Send + 'static> {
-    object: Option<T>,
+    object: ManuallyDrop<T>,
     pool: Arc<Pool<T>>,
 }
 
 impl<T: Send + 'static> Pool<T> {
     /// Creates a pool of `pool_size` objects, each initialized by `f`.
     ///
-    /// `f` is only every called in this constructor, never in later calls to [`Pool::try_get`].
+    /// `f` is only ever called in this constructor, never in later calls to [`Pool::try_get`].
     ///
     /// # Arguments
     ///
@@ -140,7 +140,7 @@ impl<T: Send + 'static> Pool<T> {
         // This function takes an Arc as argument because the Handle it returns needs an Arc,
         // and it's impossible to recover an Arc<Pool<T>> from a &Pool<T>.
         self.receiver.try_recv().ok().map(|object| Handle {
-            object: Some(object),
+            object: ManuallyDrop::new(object),
             pool: Arc::clone(self),
         })
     }
@@ -154,21 +154,24 @@ impl<T: Send + 'static> Pool<T> {
 impl<T: Send + 'static> Deref for Handle<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.object.as_ref().unwrap()
+        self.object.deref()
     }
 }
 
 impl<T: Send + 'static> DerefMut for Handle<T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.object.as_mut().unwrap()
+        self.object.deref_mut()
     }
 }
 
 impl<T: Send + 'static> Drop for Handle<T> {
     fn drop(&mut self) {
-        if let Some(obj) = self.object.take() {
-            let res = self.pool.sender.try_send(obj);
-            debug_assert!(res.is_ok());
-        }
+        // Safety: self.object is not accessed anymore after this point.
+        let object = unsafe { ManuallyDrop::take(&mut self.object) };
+        let result = self.pool.sender.try_send(object);
+        debug_assert!(
+            result.is_ok(),
+            "Could not return object to pool, this should not happen!"
+        );
     }
 }
