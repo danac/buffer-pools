@@ -6,8 +6,7 @@
 //! Objects are created once in [`Pool::new`], checked out with [`Pool::try_get`], and returned
 //! when a [`Handle`] is dropped. Acquire and return are non-blocking.
 //!
-//! Share the pool across threads by wrapping it in [`Arc`] and calling [`Pool::try_get`] on
-//! `&Arc<Pool<T>>`. The freelist is a bounded [`crossbeam_channel`] (lock-free for this usage).
+//! The freelist is a bounded [`crossbeam_channel`] (lock-free for this usage).
 //!
 //! # Example
 //!
@@ -16,7 +15,7 @@
 //! use std::sync::Arc;
 //! use buffer_pools::exclusive_pool::Pool;
 //!
-//! let pool = Arc::new(Pool::new(4, || vec![0u8; 1024]));
+//! let pool = Pool::new(4, || vec![0u8; 1024]);
 //! if let Some(mut buf) = pool.try_get() {
 //!     buf[0] = 1;
 //! } // returned to the pool on drop
@@ -36,9 +35,9 @@
 //!     const NUMBER_OF_BUFFERS: usize = 10;
 //!     const BUFFER_LEN: usize = 1024;
 //!
-//!     let pool = Arc::new(Pool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
+//!     let pool = Pool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
 //!         data: vec![0.0; BUFFER_LEN],
-//!     }));
+//!     });
 //!     let (job_tx, job_rx) = bounded::<Handle<Object>>(MAX_PENDING_JOBS);
 //!
 //!     let consumer = std::thread::Builder::new()
@@ -80,7 +79,7 @@
 //!     for thread in [consumer, producer] {
 //!         thread.join().unwrap_or_else(|err| {
 //!             if let Some(msg) = err.downcast_ref::<&str>() {
-//!                 eprintln!("Thread panicked1: {msg}");
+//!                 eprintln!("Thread panicked: {msg}");
 //!             } else {
 //!                 eprintln!("Thread panicked with a non-string payload");
 //!             }
@@ -117,24 +116,24 @@ pub struct Handle<T: Send + 'static> {
 impl<T: Send + 'static> Pool<T> {
     /// Creates a pool of `pool_size` objects, each initialized by `f`.
     ///
-    /// `f` runs only during construction, not on the steady-state hot path.
+    /// `f` is only every called in this constructor, never in later calls to [`Pool::try_get`].
     ///
     /// # Arguments
     ///
     /// * `pool_size` — capacity and number of objects to prefill.
     /// * `f` — called `pool_size` times to build the initial objects.
-    pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Self {
+    pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Arc<Self> {
         let (sender, receiver) = bounded(pool_size);
         for _ in 0..pool_size {
             // Sending should not fail since the channel has the correct capacity.
             sender.try_send(f()).unwrap();
         }
-        Self { sender, receiver }
+        Arc::new(Self { sender, receiver })
     }
 
     /// Tries to lease one object from the pool without blocking.
     ///
-    /// Does not allocate or initialize objects.
+    /// Does not heap-allocate or initialize objects.
     ///
     /// # Returns
     ///
@@ -146,6 +145,11 @@ impl<T: Send + 'static> Pool<T> {
             object: Some(object),
             pool: Arc::clone(self),
         })
+    }
+
+    /// Returns the number of objects currently available in the pool.
+    pub fn num_available(&self) -> usize {
+        self.receiver.len()
     }
 }
 
@@ -165,7 +169,8 @@ impl<T: Send + 'static> DerefMut for Handle<T> {
 impl<T: Send + 'static> Drop for Handle<T> {
     fn drop(&mut self) {
         if let Some(obj) = self.object.take() {
-            let _ = self.pool.sender.try_send(obj);
+            let res = self.pool.sender.try_send(obj);
+            debug_assert!(res.is_ok());
         }
     }
 }

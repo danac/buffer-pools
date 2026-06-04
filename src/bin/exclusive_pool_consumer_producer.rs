@@ -1,6 +1,5 @@
 use buffer_pools::exclusive_pool::{Handle, Pool};
 use crossbeam_channel::bounded;
-use std::sync::Arc;
 
 struct Object {
     data: Vec<f32>,
@@ -11,9 +10,9 @@ fn main() {
     const NUMBER_OF_BUFFERS: usize = 10;
     const BUFFER_LEN: usize = 1024;
 
-    let pool = Arc::new(Pool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
+    let pool = Pool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
         data: vec![0.0; BUFFER_LEN],
-    }));
+    });
     let (job_tx, job_rx) = bounded::<Handle<Object>>(MAX_PENDING_JOBS);
 
     let consumer = std::thread::Builder::new()
@@ -55,7 +54,7 @@ fn main() {
     for thread in [consumer, producer] {
         thread.join().unwrap_or_else(|err| {
             if let Some(msg) = err.downcast_ref::<&str>() {
-                eprintln!("Thread panicked1: {msg}");
+                eprintln!("Thread panicked: {msg}");
             } else {
                 eprintln!("Thread panicked with a non-string payload");
             }
