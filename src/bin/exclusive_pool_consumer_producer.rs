@@ -34,7 +34,8 @@ fn main() {
                 }
             }
             println!("Worker exited");
-        }).unwrap();
+        })
+        .unwrap();
 
     let producer = std::thread::Builder::new()
         .name("producer".to_string())
@@ -49,7 +50,8 @@ fn main() {
                 });
             }
             drop(job_tx);
-        }).unwrap();
+        })
+        .unwrap();
 
     for thread in [consumer, producer] {
         thread.join().unwrap_or_else(|err| {

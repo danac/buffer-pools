@@ -1,12 +1,12 @@
 //! Thread-safe object pool for [`Send`] types with exclusive-ownership handles that return
 //! the objects to the pool automatically when dropped.
 //!
-//! The pool is backed by a lock-free bounded channel used as a freelist.
+//! The pool is backed by a lock-free MPMC bounded channel used as a freelist. Consequently,
+//! handles can be freely moved across threads and dropped from any thread at any time.
+//! Besides, it is safe to call [`Pool::try_get`] from multiple threads concurrently.
 //!
 //! Objects are created once in [`Pool::new`], checked out with [`Pool::try_get`], and returned
 //! when a [`Handle`] is dropped. Acquire and return are non-blocking.
-//!
-//! The freelist is a bounded [`crossbeam_channel`] (lock-free for this usage).
 //!
 //! # Example
 //!
@@ -59,7 +59,8 @@
 //!                 }
 //!             }
 //!             println!("Worker exited");
-//!         }).unwrap();
+//!         })
+//!         .unwrap();
 //!
 //!     let producer = std::thread::Builder::new()
 //!         .name("producer".to_string())
@@ -74,7 +75,8 @@
 //!                 });
 //!             }
 //!             drop(job_tx);
-//!         }).unwrap();
+//!         })
+//!         .unwrap();
 //!
 //!     for thread in [consumer, producer] {
 //!         thread.join().unwrap_or_else(|err| {

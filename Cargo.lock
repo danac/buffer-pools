@@ -7,7 +7,6 @@ name = "buffer-pools"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
- "rtrb",
 ]
 
 [[package]]
@@ -24,9 +23,3 @@ name = "crossbeam-utils"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
-
-[[package]]
-name = "rtrb"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ade083ccbb4bf536df69d1f6432cc23deb7acccff86b183f3923a6fd56a1153"
