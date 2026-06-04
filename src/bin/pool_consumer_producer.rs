@@ -1,4 +1,4 @@
-use buffer_pools::unique_pool::{Handle, Pool};
+use buffer_pools::{Handle, Pool};
 use crossbeam_channel::bounded;
 
 struct Object {

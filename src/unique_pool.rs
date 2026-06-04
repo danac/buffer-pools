@@ -12,7 +12,7 @@
 //!
 //! Minimal usage:
 //! ```
-//! use buffer_pools::unique_pool::Pool;
+//! use buffer_pools::Pool;
 //!
 //! let pool = Pool::new(4, || vec![0u8; 1024]);
 //! if let Some(mut buf) = pool.try_get() {
@@ -21,7 +21,7 @@
 //! ```
 //! Producer-consumer example:
 //! ```
-//! use buffer_pools::unique_pool::{Handle, Pool};
+//! use buffer_pools::{Handle, Pool};
 //! use crossbeam_channel::bounded;
 //!
 //! struct Object {
