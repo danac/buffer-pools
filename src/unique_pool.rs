@@ -106,12 +106,12 @@ pub struct Pool<T> {
 ///
 /// `T` must be [`Send`] and `'static` so the handle can be moved across threads without
 /// borrowing stack data.
-pub struct Handle<T: Send + 'static> {
+pub struct Handle<T> {
     object: ManuallyDrop<T>,
     pool: Arc<Pool<T>>,
 }
 
-impl<T: Send + 'static> Pool<T> {
+impl<T> Pool<T> {
     /// Creates a pool of `pool_size` objects, each initialized by `f`.
     ///
     /// `f` is only ever called in this constructor, never in later calls to [`Pool::try_get`].
@@ -151,20 +151,20 @@ impl<T: Send + 'static> Pool<T> {
     }
 }
 
-impl<T: Send + 'static> Deref for Handle<T> {
+impl<T> Deref for Handle<T> {
     type Target = T;
     fn deref(&self) -> &T {
         self.object.deref()
     }
 }
 
-impl<T: Send + 'static> DerefMut for Handle<T> {
+impl<T> DerefMut for Handle<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.object.deref_mut()
     }
 }
 
-impl<T: Send + 'static> Drop for Handle<T> {
+impl<T> Drop for Handle<T> {
     fn drop(&mut self) {
         // Safety: self.object is not accessed anymore after this point.
         let object = unsafe { ManuallyDrop::take(&mut self.object) };
