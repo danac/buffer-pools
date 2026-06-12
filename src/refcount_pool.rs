@@ -100,3 +100,29 @@ impl<T> Drop for RcHandle<T> {
 
 unsafe impl<T: Send + Sync> Send for RcHandle<T> {}
 unsafe impl<T: Send + Sync> Sync for RcHandle<T> {}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use super::*;
+
+    #[test]
+    fn handles_can_be_cloned_and_moved_to_threads() -> Result<(), &'static str> {
+        let pool = RcPool::new(10, || String::with_capacity(100));
+        let mut handle = pool.try_get().ok_or("Failed to get object")?;
+        let string = RcHandle::get_mut(&mut handle).ok_or("Cannot get mutable ref to object")?;
+        string.push_str("Hi!");
+        thread::scope(|s| {
+            let thread_handle = handle.clone();
+            s.spawn(move || {
+                println!("From first thread: {}", *thread_handle);
+            });
+            let thread_handle = handle.clone();
+            s.spawn(move || {
+                println!("From second thread: {}", *thread_handle);
+            });
+        });
+
+        Ok(())
+    }
+}
