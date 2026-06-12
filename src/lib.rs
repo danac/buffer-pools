@@ -1,6 +1,6 @@
 //! Collection of lock-free buffer pools.
-mod unique_pool;
 mod refcount_pool;
+mod unique_pool;
 
-pub use unique_pool::{Pool, Handle};
-pub use refcount_pool::{RcPool, RcHandle};
+pub use refcount_pool::{RcHandle, RcPool};
+pub use unique_pool::{Handle, Pool};

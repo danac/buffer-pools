@@ -1,5 +1,5 @@
-use std::thread;
 use buffer_pools::{RcHandle, RcPool};
+use std::thread;
 
 fn main() -> Result<(), &'static str> {
     let pool = RcPool::new(10, || String::with_capacity(100));

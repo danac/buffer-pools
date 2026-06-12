@@ -1,9 +1,9 @@
+use crossbeam_channel::{Receiver, Sender, bounded};
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
-use crossbeam_channel::{bounded, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
 pub struct RcPool<T> {
     sender: Sender<T>,
@@ -13,11 +13,11 @@ pub struct RcPool<T> {
 struct RcHandleData<T> {
     object: ManuallyDrop<T>,
     pool: Arc<RcPool<T>>,
-    refcount: AtomicUsize
+    refcount: AtomicUsize,
 }
 
 pub struct RcHandle<T> {
-    data: NonNull<RcHandleData<T>>
+    data: NonNull<RcHandleData<T>>,
 }
 
 impl<T> RcPool<T> {
@@ -35,8 +35,8 @@ impl<T> RcPool<T> {
             data: NonNull::from(Box::leak(Box::new(RcHandleData {
                 object: ManuallyDrop::new(object),
                 pool: Arc::clone(self),
-                refcount: AtomicUsize::new(1)
-            })))
+                refcount: AtomicUsize::new(1),
+            }))),
         })
     }
 
@@ -58,8 +58,7 @@ impl<T> RcHandle<T> {
         if handle.data().refcount.load(Ordering::Relaxed) == 1 {
             fence(Ordering::Acquire);
             unsafe { Some(&mut handle.data.as_mut().object) }
-        }
-        else {
+        } else {
             None
         }
     }
@@ -75,9 +74,7 @@ impl<T> Deref for RcHandle<T> {
 impl<T> Clone for RcHandle<T> {
     fn clone(&self) -> Self {
         self.data().refcount.fetch_add(1, Ordering::Relaxed);
-        RcHandle {
-            data: self.data
-        }
+        RcHandle { data: self.data }
     }
 }
 
