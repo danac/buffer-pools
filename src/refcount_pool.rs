@@ -86,7 +86,7 @@ impl<T> Drop for RcHandle<T> {
             // is not aliased and won't be used anymore). The data is valid because it was allocated
             // by Box::new in the constructor we are the only ones dropping it.
             let mut handle_data = unsafe { Box::from_raw(self.data.as_ptr()) };
-            // Safety: self.object is not accessed anymore after this point.
+            // Safety: handle_data.object is not accessed anymore after this point.
             let object = unsafe { ManuallyDrop::take(&mut handle_data.object) };
             let result = handle_data.pool.sender.try_send(object);
             debug_assert!(
