@@ -13,13 +13,25 @@ struct RcPoolNode<T> {
 pub struct RcPool<T> {
     sender: Sender<NonNull<RcPoolNode<T>>>,
     receiver: Receiver<NonNull<RcPoolNode<T>>>,
-    _nodes: Box<[RcPoolNode<T>]>,
+    nodes: NonNull<[RcPoolNode<T>]>,
 }
+// `RcPool` is not automatically `Send`/`Sync` because of the `NonNull` pointers.
+// Safety: nodes are only ever accessed through handles (which enforce
+// their own `T: Send + Sync` bounds), the channel endpoints are thread-safe, and a
+// pooled object may migrate between threads across reuse cycles, hence `T: Send`.
+unsafe impl<T: Send> Send for RcPool<T> {}
+unsafe impl<T: Send> Sync for RcPool<T> {}
 
 pub struct RcHandle<T> {
     pool: Arc<RcPool<T>>,
     data: NonNull<RcPoolNode<T>>,
 }
+
+// RcHandle is not automatically `Send`/`Sync` because of the `NonNull` pointers.
+// Safety: RcPoolNode is made thread-safe by relying on the atomic refcount for synchronization.
+// An object pool is safe to access thanks to the Arc
+unsafe impl<T: Send + Sync> Send for RcHandle<T> {}
+unsafe impl<T: Send + Sync> Sync for RcHandle<T> {}
 
 impl<T> RcPool<T> {
     pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Arc<Self> {
@@ -29,19 +41,19 @@ impl<T> RcPool<T> {
                 refcount: AtomicUsize::new(0),
             })
             .collect();
-        let mut nodes = node_vec.into_boxed_slice();
+        let nodes = NonNull::new(Box::into_raw(node_vec.into_boxed_slice())).unwrap();
         let (sender, receiver) = bounded(pool_size);
-        nodes
-            .iter_mut()
-            .map(|elem| NonNull::from(elem))
-            .for_each(|ptr| {
-                // Sending should not fail since the channel has the correct capacity.
-                sender.try_send(ptr).unwrap();
-            });
+        let first: NonNull<RcPoolNode<T>> = nodes.cast();
+        for i in 0..pool_size {
+            // Safety: `i` is in bounds of the allocation behind `nodes`.
+            let ptr = unsafe { first.add(i) };
+            // Sending should not fail since the channel has the correct capacity.
+            sender.try_send(ptr).unwrap();
+        }
         Arc::new(Self {
             sender,
             receiver,
-            _nodes: nodes
+            nodes,
         })
     }
 
@@ -58,6 +70,15 @@ impl<T> RcPool<T> {
     /// Returns the number of objects currently available in the pool.
     pub fn num_available(&self) -> usize {
         self.receiver.len()
+    }
+}
+impl<T> Drop for RcPool<T> {
+    fn drop(&mut self) {
+        // Safety: `nodes` was created by `Box::into_raw` in `new` and is reclaimed only
+        // here. No handles can be alive at this point because every `RcHandle` owns an
+        // `Arc<RcPool<T>>`. Pointers still queued in the channel are dropped without
+        // being dereferenced.
+        drop(unsafe { Box::from_raw(self.nodes.as_ptr()) });
     }
 }
 
@@ -115,9 +136,6 @@ impl<T> Drop for RcHandle<T> {
         }
     }
 }
-
-unsafe impl<T: Send + Sync> Send for RcHandle<T> {}
-unsafe impl<T: Send + Sync> Sync for RcHandle<T> {}
 
 #[cfg(test)]
 mod tests {
