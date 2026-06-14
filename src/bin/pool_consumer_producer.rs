@@ -1,4 +1,4 @@
-use buffer_pools::{Handle, Pool};
+use buffer_pools::{UniqueHandle, UniquePool};
 use crossbeam_channel::bounded;
 
 struct Object {
@@ -10,10 +10,10 @@ fn main() {
     const NUMBER_OF_BUFFERS: usize = 10;
     const BUFFER_LEN: usize = 1024;
 
-    let pool = Pool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
+    let pool = UniquePool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
         data: vec![0.0; BUFFER_LEN],
     });
-    let (job_tx, job_rx) = bounded::<Handle<Object>>(MAX_PENDING_JOBS);
+    let (job_tx, job_rx) = bounded::<UniqueHandle<Object>>(MAX_PENDING_JOBS);
 
     let consumer = std::thread::Builder::new()
         .name("consumer".to_string())

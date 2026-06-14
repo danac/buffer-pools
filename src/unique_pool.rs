@@ -1,120 +1,129 @@
-//! Thread-safe object pool for [`Send`] types with uniquely owned handles that return
-//! the objects to the pool automatically when dropped.
-//!
-//! The pool is backed by a lock-free MPMC bounded channel used as a freelist. Consequently,
-//! handles can be freely moved across threads and dropped from any thread at any time.
-//! Besides, it is safe to call [`Pool::try_get`] from multiple threads concurrently.
-//!
-//! Objects are created once in [`Pool::new`], checked out with [`Pool::try_get`], and returned
-//! when a [`Handle`] is dropped. Acquire and return are non-blocking.
-//!
-//! # Example
-//!
-//! Minimal usage:
-//! ```
-//! use buffer_pools::Pool;
-//!
-//! let pool = Pool::new(4, || vec![0u8; 1024]);
-//! if let Some(mut buf) = pool.try_get() {
-//!     buf[0] = 1;
-//! } // returned to the pool on drop
-//! ```
-//! Producer-consumer example:
-//! ```
-//! use buffer_pools::{Handle, Pool};
-//! use crossbeam_channel::bounded;
-//!
-//! struct Object {
-//!     data: Vec<f32>,
-//! }
-//!
-//! fn main() {
-//!     const MAX_PENDING_JOBS: usize = 10;
-//!     const NUMBER_OF_BUFFERS: usize = 10;
-//!     const BUFFER_LEN: usize = 1024;
-//!
-//!     let pool = Pool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
-//!         data: vec![0.0; BUFFER_LEN],
-//!     });
-//!     let (job_tx, job_rx) = bounded::<Handle<Object>>(MAX_PENDING_JOBS);
-//!
-//!     let consumer = std::thread::Builder::new()
-//!         .name("consumer".to_string())
-//!         .spawn(move || {
-//!             println!("Worker starting");
-//!             loop {
-//!                 match job_rx.recv() {
-//!                     Ok(object) => {
-//!                         // Do something with the buffer data
-//!                         let mean = object.data.iter().sum::<f32>() / (object.data.len() as f32);
-//!                         println!("Received job, mean value of buffer is: {mean}");
-//!                     }
-//!                     Err(err) => {
-//!                         let msg = err.to_string();
-//!                         println!("Worker could not receive job: {msg}");
-//!                         break;
-//!                     }
-//!                 }
-//!             }
-//!             println!("Worker exited");
-//!         })
-//!         .unwrap();
-//!
-//!     let producer = std::thread::Builder::new()
-//!         .name("producer".to_string())
-//!         .spawn(move || {
-//!             if let Some(mut object) = pool.try_get() {
-//!                 // Fill the buffer with data.
-//!                 object.data.fill(13.0);
-//!                 println!("Sending job");
-//!                 job_tx.try_send(object).unwrap_or_else(|err| {
-//!                     let msg = err.to_string();
-//!                     println!("Could not send job: {msg}");
-//!                 });
-//!             }
-//!             drop(job_tx);
-//!         })
-//!         .unwrap();
-//!
-//!     for thread in [consumer, producer] {
-//!         thread.join().unwrap_or_else(|err| {
-//!             if let Some(msg) = err.downcast_ref::<&str>() {
-//!                 eprintln!("Thread panicked: {msg}");
-//!             } else {
-//!                 eprintln!("Thread panicked with a non-string payload");
-//!             }
-//!         });
-//!     }
-//! }
-//! ```
-
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-/// Fixed-capacity pool of reusable `T` values.
-pub struct Pool<T> {
+/// Thread-safe and lock-free object pool with exclusive access semantics.
+///
+/// # Usage
+/// 1. Create a [`UniquePool`] with a fixed number of objects.
+/// 2. Acquire a [`UniqueHandle`] to an object with [`UniquePool::try_get`].
+/// 3. Use the handle as you would use the original object (it implements `Deref` and `DerefMut`).
+/// 4. The handle returns the object to the pool when it is dropped.
+///
+/// The object handle models exclusive ownership of the object. It can be freely moved across threads
+/// and dropped from any thread, at any time, but cannot be cloned.
+///
+/// Retrieving and returning objects to the pool is lock-free and performs no heap allocation.
+///
+/// This implementation is well-suited for the following scenarios:
+///  * multithreaded producer-consumer scenarios
+///  * high-throughput DSP code where buffers go through a serial pipeline of processing functions
+///    and don't need to be shared
+///
+/// # Implementation note
+///
+/// The pool is backed by a lock-free MPMC bounded channel used as a freelist. The pool is
+/// instantiated and accessed through an `Arc` which is cloned and kept in every object handle.
+/// Consequently, it is safe to call [`UniquePool::try_get`] from multiple threads concurrently, and
+/// object handles can be freely moved across threads and dropped by any thread, at any time.
+///
+/// # Warning
+///
+/// <div class="warning">
+///
+/// Pooled objects are moved when they are acquired from and returned to the pool.
+/// As a consequence, `T` should be kept relatively small, preferably a `struct` or `enum` with only
+/// a few fields. Large amounts of data in a pooled object should be kept in a `Vec` or `Box` instead.
+/// </div>
+///
+/// # Example
+///
+/// Minimal usage:
+/// ```
+/// use buffer_pools::UniquePool;
+///
+/// let pool = UniquePool::new(4, || vec![0u8; 1024]);
+/// if let Some(mut buf) = pool.try_get() {
+///     buf[0] = 1;
+/// } // returned to the pool on drop
+/// ```
+///
+/// Producer-consumer example:
+/// ```
+/// use buffer_pools::{UniqueHandle, UniquePool};
+/// use crossbeam_channel::bounded;
+/// use std::thread;
+///
+/// struct Object {
+///     data: Vec<f32>,
+/// }
+///
+/// fn main() {
+///     const MAX_PENDING_JOBS: usize = 10;
+///     const NUMBER_OF_BUFFERS: usize = 10;
+///     const BUFFER_LEN: usize = 1024;
+///
+///     let pool = UniquePool::<Object>::new(NUMBER_OF_BUFFERS, || Object {
+///         data: vec![0.0; BUFFER_LEN],
+///     });
+///     let (job_tx, job_rx) = bounded::<UniqueHandle<Object>>(MAX_PENDING_JOBS);
+///
+///     thread::scope(|s| {
+///         // Consumer thread
+///         s.spawn(move || {
+///             println!("Worker starting");
+///             loop {
+///                 match job_rx.recv() {
+///                     Ok(object) => {
+///                         // Do something with the buffer data
+///                         let mean = object.data.iter().sum::<f32>() / (object.data.len() as f32);
+///                         println!("Received job, mean value of buffer is: {mean}");
+///                     }
+///                     Err(err) => {
+///                         let msg = err.to_string();
+///                         println!("Worker could not receive job: {msg}");
+///                         break;
+///                     }
+///                 }
+///             }
+///             println!("Worker exited");
+///         });
+///
+///         // Producer thread
+///         s.spawn(move || {
+///             if let Some(mut object) = pool.try_get() {
+///                 // Fill the buffer with data.
+///                 object.data.fill(13.0);
+///                 println!("Sending job");
+///                 job_tx.try_send(object).unwrap_or_else(|err| {
+///                     let msg = err.to_string();
+///                     println!("Could not send job: {msg}");
+///                 });
+///             }
+///             drop(job_tx);
+///         });
+///     });
+/// }
+/// ```
+pub struct UniquePool<T> {
     sender: Sender<T>,
     receiver: Receiver<T>,
 }
 
-/// Unique lease of one pooled object.
+/// Exclusive lease of one pooled object.
 ///
-/// [`Deref`] and [`DerefMut`] target `T`. On drop, the value is returned to the pool via
-/// `try_send`; if the freelist is full, the value is dropped instead.
-///
-/// `T` must be [`Send`] and `'static` so the handle can be moved across threads without
-/// borrowing stack data.
-pub struct Handle<T> {
+/// This handle models exclusive ownership of the underlying pooled object and returns the object
+/// to the pool when it's dropped.
+pub struct UniqueHandle<T> {
     object: ManuallyDrop<T>,
-    pool: Arc<Pool<T>>,
+    pool: Arc<UniquePool<T>>,
 }
 
-impl<T> Pool<T> {
+impl<T> UniquePool<T> {
     /// Creates a pool of `pool_size` objects, each initialized by `f`.
     ///
-    /// `f` is only ever called in this constructor, never in later calls to [`Pool::try_get`].
+    /// `f` is only ever called in this constructor, never in later calls to [`UniquePool::try_get`].
     ///
     /// # Arguments
     ///
@@ -129,17 +138,18 @@ impl<T> Pool<T> {
         Arc::new(Self { sender, receiver })
     }
 
-    /// Tries to lease one object from the pool without blocking.
+    /// Tries to retrieve one object from the pool without blocking, and without heap-allocation.
     ///
-    /// Does not heap-allocate or initialize objects.
+    /// This function doesn't initialize the object; it's in the state it was in when it was created
+    /// or last returned to the pool.
     ///
     /// # Returns
     ///
-    /// `Some([`Handle`])` if an object is free, `None` if the pool is exhausted.
-    pub fn try_get(self: &Arc<Self>) -> Option<Handle<T>> {
+    /// `Some(UniqueHandle)` if an object is free, `None` if the pool is exhausted.
+    pub fn try_get(self: &Arc<Self>) -> Option<UniqueHandle<T>> {
         // This function takes an Arc as argument because the Handle it returns needs an Arc,
         // and it's impossible to recover an Arc<Pool<T>> from a &Pool<T>.
-        self.receiver.try_recv().ok().map(|object| Handle {
+        self.receiver.try_recv().ok().map(|object| UniqueHandle {
             object: ManuallyDrop::new(object),
             pool: Arc::clone(self),
         })
@@ -151,20 +161,20 @@ impl<T> Pool<T> {
     }
 }
 
-impl<T> Deref for Handle<T> {
+impl<T> Deref for UniqueHandle<T> {
     type Target = T;
     fn deref(&self) -> &T {
         self.object.deref()
     }
 }
 
-impl<T> DerefMut for Handle<T> {
+impl<T> DerefMut for UniqueHandle<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.object.deref_mut()
     }
 }
 
-impl<T> Drop for Handle<T> {
+impl<T> Drop for UniqueHandle<T> {
     fn drop(&mut self) {
         // Safety: self.object is not accessed anymore after this point.
         let object = unsafe { ManuallyDrop::take(&mut self.object) };
