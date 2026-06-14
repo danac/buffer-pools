@@ -5,6 +5,13 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
+/// Used to store objects in the pool.
+///
+/// An array of nodes is kept in the pool behind a raw `NonNull` pointer. They're accessed
+/// through `NonNull<RcPoolNode<T>>` raw pointers in [`RcHandle`] instances.
+/// Consequently, interior mutability (and hence `UnsafeCell`) is needed to prevent the nodes
+/// from being considered "frozen" in memory and constant. This would otherwisebe the case since
+/// no references are kept.
 struct RcPoolNode<T> {
     object: UnsafeCell<T>,
     refcount: AtomicUsize,
@@ -15,23 +22,16 @@ pub struct RcPool<T> {
     receiver: Receiver<NonNull<RcPoolNode<T>>>,
     nodes: NonNull<[RcPoolNode<T>]>,
 }
-// `RcPool` is not automatically `Send`/`Sync` because of the `NonNull` pointers.
-// Safety: nodes are only ever accessed through handles (which enforce
-// their own `T: Send + Sync` bounds), the channel endpoints are thread-safe, and a
-// pooled object may migrate between threads across reuse cycles, hence `T: Send`.
-unsafe impl<T: Send> Send for RcPool<T> {}
-unsafe impl<T: Send> Sync for RcPool<T> {}
 
+/// Accessor for the pooled objects.
+///
+/// It uses an atomic reference counter to provide either:
+/// * shared (i.e., read-only) access to the underlying object to multiple
+/// * exclusive (i.e., read-write) access if the reference count is 1
 pub struct RcHandle<T> {
     pool: Arc<RcPool<T>>,
     data: NonNull<RcPoolNode<T>>,
 }
-
-// RcHandle is not automatically `Send`/`Sync` because of the `NonNull` pointers.
-// Safety: RcPoolNode is made thread-safe by relying on the atomic refcount for synchronization.
-// An object pool is safe to access thanks to the Arc
-unsafe impl<T: Send + Sync> Send for RcHandle<T> {}
-unsafe impl<T: Send + Sync> Sync for RcHandle<T> {}
 
 impl<T> RcPool<T> {
     pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Arc<Self> {
@@ -61,9 +61,8 @@ impl<T> RcPool<T> {
         self.receiver.try_recv().ok().map(|object| RcHandle {
             data: object,
             pool: Arc::clone(self)
-        }).map(|handle| {
+        }).inspect(|handle| {
             assert_eq!(handle.data().refcount.fetch_add(1, Ordering::Relaxed), 0);
-            handle
         })
     }
 
@@ -94,7 +93,7 @@ impl<T> Clone for RcHandle<T> {
         self.data().refcount.fetch_add(1, Ordering::Relaxed);
 
         RcHandle {
-            data: self.data.clone(),
+            data: self.data,
             pool: self.pool.clone(),
         }
     }
@@ -136,6 +135,27 @@ impl<T> Drop for RcHandle<T> {
         }
     }
 }
+
+// [`RcPool`] is not automatically `Send`/`Sync` because of the `NonNull` pointers. We need it to
+// be `Send` and `Sync' because the [`RcHandle`] instances contain an `Arc` to the pool and can be
+// cloned, moved to and used from different threads. This requires the pooled object type to be `Send`,
+// because the pool can be dropped (and hence the objects deallocated) by any thread.
+// `Sync` is not needed on the underlying object type because objects are never accessed
+// concurrently by [`RcPool`] methods.
+// Safety: `Send` is safe because the channel endpoints can be moved and nodes are heap-allocated.
+// `Sync` is safe because the channel operations are thread-safe.
+unsafe impl<T: Send> Send for RcPool<T> {}
+unsafe impl<T: Send> Sync for RcPool<T> {}
+
+// [`RcHandle`] is not automatically `Send`/`Sync` because of the `NonNull` pointers.
+// [`RcHandle`] can exclusively borrow the underlying object in any thread as well as dereference it
+// in several threads concurrently, so the underlying type has to be both `Send` and `Sync`.
+// Safety: `Send` is safe because the node pointer remains valid during the lifetime of the pool,
+// to which [`RcHandle`] holds a shared reference. `Sync` is safe since [`RcPoolNode`] is made
+// thread-safe by relying on atomic refcount for synchronization. The object pool is safe to access
+// thanks to the Arc and is itself thread-safe.
+unsafe impl<T: Send + Sync> Send for RcHandle<T> {}
+unsafe impl<T: Send + Sync> Sync for RcHandle<T> {}
 
 #[cfg(test)]
 mod tests {
