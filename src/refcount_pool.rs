@@ -126,7 +126,7 @@ pub struct RcHandle<T> {
 }
 
 impl<T> RcPool<T> {
-    /// Creates a pool in an `Arc` so that handles can keep a reference to it to return objects.
+    /// Creates a pool in an `Arc`, a clone of is kept in each handle to return objects.
     pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Arc<Self> {
         let node_vec: Vec<RcPoolNode<T>> = (0..pool_size)
             .map(|_| RcPoolNode {
