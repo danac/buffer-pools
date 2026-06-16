@@ -1,41 +1,41 @@
 use buffer_pools::{RcHandle, RcPool};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 
-struct MyObject {
-    string: String,
-}
-type ObjectPool = RcPool<MyObject>;
-type ObjectHandle = RcHandle<MyObject>;
-fn produce(pool: &Arc<ObjectPool>) -> Result<ObjectHandle, &'static str> {
-    let mut handle = pool.try_get().ok_or("Failed to get object")?;
-    RcHandle::get_mut(&mut handle)
-        .ok_or("Cannot get mutable ref to object")?
-        .string
-        .push_str("Hi!");
-    Ok(handle)
+struct Object {
+    data: Vec<f32>,
 }
 
 fn main() -> Result<(), &'static str> {
-    let pool = ObjectPool::new(10, || MyObject {
-        string: String::with_capacity(100),
+    let pool = RcPool::new(10, || Object {
+        data: Vec::with_capacity(10)
     });
-    let (tx, rx) = mpsc::channel();
+    let mut handle = pool.try_get().ok_or("Failed to get object")?;
+    RcHandle::get_mut(&mut handle)
+        .ok_or("Cannot get mutable ref to object")?
+        .data
+        .resize(10, 13.13);
+
+    let (tx1, rx1) = mpsc::channel();
+    let (tx2, rx2) = mpsc::channel();
+    tx1.send(handle.clone()).unwrap();
+    tx2.send(handle).unwrap();
+
+    drop(tx1);
+    drop(tx2);
+
     thread::scope(|s| {
-        // Producer
+        // Consumer 1
         s.spawn(move || {
-            let pool = pool.clone();
-            for i in 0..10 {
-                let object = produce(&pool).unwrap();
-                println!("[Producer]: {}", object.string);
-                tx.send(object).unwrap();
+            while let Ok(object) = rx1.recv() {
+                println!("From first thread: {:?}", object.data);
             }
         });
 
-        // Consumer
+        // Consumer 2
         s.spawn(move || {
-            while let Ok(object) = rx.recv() {
-                println!("From second thread: {}", object.string);
+            while let Ok(object) = rx2.recv() {
+                println!("From second thread: {:?}", object.data);
             }
         });
     });

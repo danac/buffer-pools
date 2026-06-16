@@ -21,6 +21,7 @@ use std::sync::Arc;
 ///  * high-throughput DSP code where buffers go through a serial pipeline of processing functions
 ///    and don't need to be shared
 ///
+/// ```text
 ///                    ┌─────────────┐
 ///              ┌────►│   RcPool    │
 ///              │     └──────┬──────┘
@@ -34,6 +35,7 @@ use std::sync::Arc;
 ///              │     ┌─────────────┐
 ///              └─────│  Consumer   │
 ///                    └─────────────┘
+/// ```
 ///
 /// # Implementation note
 ///
