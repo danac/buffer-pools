@@ -5,7 +5,6 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
-
 /// Structure used to store objects in the pool. Each object has an associated atomic
 /// used to track the number of live handles linked to it.
 ///
@@ -16,8 +15,6 @@ struct RcPoolNode<T> {
     object: UnsafeCell<T>,
     refcount: AtomicUsize,
 }
-
-
 
 /// Thread-safe and lock-free object pool with shared access semantics.
 ///
@@ -106,12 +103,16 @@ impl<T> RcPool<T> {
 
     /// Returns a handle to an object in the pool if one is available.
     pub fn try_get(self: &Arc<Self>) -> Option<RcHandle<T>> {
-        self.receiver.try_recv().ok().map(|object| RcHandle {
-            data: object,
-            pool: Arc::clone(self)
-        }).inspect(|handle| {
-            assert_eq!(handle.data().refcount.fetch_add(1, Ordering::Relaxed), 0);
-        })
+        self.receiver
+            .try_recv()
+            .ok()
+            .map(|object| RcHandle {
+                data: object,
+                pool: Arc::clone(self),
+            })
+            .inspect(|handle| {
+                assert_eq!(handle.data().refcount.fetch_add(1, Ordering::Relaxed), 0);
+            })
     }
 
     /// Returns the number of objects currently available in the pool.
@@ -148,7 +149,6 @@ impl<T> Clone for RcHandle<T> {
             pool: self.pool.clone(),
         }
     }
-
 }
 impl<T> Deref for RcHandle<T> {
     type Target = T;
@@ -160,7 +160,6 @@ impl<T> Deref for RcHandle<T> {
         unsafe { self.data().object.get().as_ref_unchecked() }
     }
 }
-
 
 impl<T> RcHandle<T> {
     /// Returns an exclusive reference to the underlying object if there are no other handles.

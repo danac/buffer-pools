@@ -34,7 +34,7 @@ use std::sync::Arc;
 ///              │     ┌─────────────┐
 ///              └─────│  Consumer   │
 ///                    └─────────────┘
-/// 
+///
 /// # Implementation note
 ///
 /// The pool is backed by a lock-free MPMC bounded channel used as a freelist. The pool is
