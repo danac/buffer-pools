@@ -21,6 +21,20 @@ use std::sync::Arc;
 ///  * high-throughput DSP code where buffers go through a serial pipeline of processing functions
 ///    and don't need to be shared
 ///
+///                    ┌─────────────┐
+///              ┌────►│   RcPool    │
+///              │     └──────┬──────┘
+///              │            │
+///              │            ▼
+///              │     ┌─────────────┐
+///              │     │  Producer   │
+///              │     └──────┬──────┘
+///              │            │
+///              │            ▼
+///              │     ┌─────────────┐
+///              └─────│  Consumer   │
+///                    └─────────────┘
+/// 
 /// # Implementation note
 ///
 /// The pool is backed by a lock-free MPMC bounded channel used as a freelist. The pool is

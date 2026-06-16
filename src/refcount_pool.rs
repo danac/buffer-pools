@@ -5,35 +5,82 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
-/// Used to store objects in the pool.
+
+/// Structure used to store objects in the pool. Each object has an associated atomic
+/// used to track the number of live handles linked to it.
 ///
-/// An array of nodes is kept in the pool behind a raw `NonNull` pointer. They're accessed
-/// through `NonNull<RcPoolNode<T>>` raw pointers in [`RcHandle`] instances.
-/// Consequently, interior mutability (and hence `UnsafeCell`) is needed to prevent the nodes
-/// from being considered "frozen" in memory and constant. This would otherwisebe the case since
-/// no references are kept.
+/// Nodes are accessed and mutated using raw `NonNull` pointers.
+/// Interior mutability (and hence `UnsafeCell`) is needed to prevent the nodes from being
+/// considered "frozen" in memory since no references to them are kept (only pointers).
 struct RcPoolNode<T> {
     object: UnsafeCell<T>,
     refcount: AtomicUsize,
 }
 
+
+
+/// Thread-safe and lock-free object pool with shared access semantics.
+///
+/// # Usage
+///
+/// 1. Create a [`RcPool`]
+/// 2. Acquire a [`RcHandle`] to an object with [`RcPool::try_get`].
+/// 3. Use [`RcHandle::get_mut`] to mutate the object
+/// 4. Use the handle to read the original object (it implements `Deref`) and clone it if necessary
+/// 5. The handle returns the object to the pool when it is dropped.
+///
+/// The handle models access semantics and provides either read-write or read-only access depending
+/// on the number of active handles.
+///
+/// Retrieving and returning objects to the pool is lock-free and performs no heap allocation.
+///
+/// This implementation is well-suited for the following scenarios:
+///  * high-throughput DSP code where buffers go through several parallel processing chains
+///
+/// ```text
+///                    ┌─────────────┐
+///     ┌─────────────►│    Pool     │◄─────────────┐
+///     │              └──────┬──────┘              │
+///     │                     │                     │
+///     │                     ▼                     │
+///     │              ┌─────────────┐              │
+///     │              │  Producer   │              │
+///     │              └──────┬──────┘              │
+///     │                     │                     │
+///     │           ┌─────────┴─────────┐           │
+///     │           │                   │           │
+///     │           ▼                   ▼           │
+///     │   ┌─────────────┐       ┌─────────────┐   │
+///     └───│ Consumer 1  │       │ Consumer 2  │───┘
+///         └─────────────┘       └─────────────┘
+/// ```
+///
+///
+/// # Implementation notes
+///
 pub struct RcPool<T> {
+    /// Channel endpoint used to return objects to the pool.
     sender: Sender<NonNull<RcPoolNode<T>>>,
+    /// Channel endpoint used to pop objects from the pool.
     receiver: Receiver<NonNull<RcPoolNode<T>>>,
+    /// Pointer to the array of pooled nodes.
     nodes: NonNull<[RcPoolNode<T>]>,
 }
 
-/// Accessor for the pooled objects.
+/// Accessor for pooled objects.
 ///
 /// It uses an atomic reference counter to provide either:
-/// * shared (i.e., read-only) access to the underlying object to multiple
+/// * shared (i.e., read-only) access to the underlying object
 /// * exclusive (i.e., read-write) access if the reference count is 1
 pub struct RcHandle<T> {
+    /// Arc to the pool, so it stays alive until this handle returns the node when dropped
     pool: Arc<RcPool<T>>,
+    /// Pointer to the pool node containing the object
     data: NonNull<RcPoolNode<T>>,
 }
 
 impl<T> RcPool<T> {
+    /// Creates a pool in an `Arc` so that handles can keep a reference to it to return objects.
     pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Arc<Self> {
         let node_vec: Vec<RcPoolNode<T>> = (0..pool_size)
             .map(|_| RcPoolNode {
@@ -57,6 +104,7 @@ impl<T> RcPool<T> {
         })
     }
 
+    /// Returns a handle to an object in the pool if one is available.
     pub fn try_get(self: &Arc<Self>) -> Option<RcHandle<T>> {
         self.receiver.try_recv().ok().map(|object| RcHandle {
             data: object,
@@ -72,23 +120,26 @@ impl<T> RcPool<T> {
     }
 }
 impl<T> Drop for RcPool<T> {
+    /// Drops all object nodes that were created and turned into raw pointers in the constructor.
     fn drop(&mut self) {
-        // Safety: `nodes` was created by `Box::into_raw` in `new` and is reclaimed only
-        // here. No handles can be alive at this point because every `RcHandle` owns an
-        // `Arc<RcPool<T>>`. Pointers still queued in the channel are dropped without
-        // being dereferenced.
+        // Safety:
+        // 1. No other handle is alive at this point because they all owned an Arc to the pool
+        // 2. Pointer is valid because it was created in the constructor and is never changed after
+        // 3. This is the only place where the nodes are freed
         drop(unsafe { Box::from_raw(self.nodes.as_ptr()) });
     }
 }
 
 impl<T> RcHandle<T> {
+    /// Dereferences the pointer to the node containing the pooled object (convenience method).
     fn data(&self) -> &RcPoolNode<T> {
-        // Safety: data pointer is always non-null and valid as long as an instance is around
+        // Safety: data pointer is valid during the whole lifetime of the pool instance.
         unsafe { self.data.as_ref() }
     }
 }
 
 impl<T> Clone for RcHandle<T> {
+    /// Increments the reference count of the underlying object and returns a new handle.
     fn clone(&self) -> Self {
         self.data().refcount.fetch_add(1, Ordering::Relaxed);
 
@@ -101,15 +152,18 @@ impl<T> Clone for RcHandle<T> {
 }
 impl<T> Deref for RcHandle<T> {
     type Target = T;
+    /// Returns a shared reference to the underlying object.
     fn deref(&self) -> &T {
-        // Safety: data pointer is always non-null and valid as long as the pool instance is around
-        // which it is because we hold an Arc to it, and there are no mutable references to it.
+        // Safety: If this method is called, no mutable reference to the object exists, since one
+        // can only be obtained through `get_mut` which requires exclusive access to a unique handle.
+        // This upholds the aliasing rules.
         unsafe { self.data().object.get().as_ref_unchecked() }
     }
 }
 
 
 impl<T> RcHandle<T> {
+    /// Returns an exclusive reference to the underlying object if there are no other handles.
     pub fn get_mut(handle: &mut Self) -> Option<&mut T> {
         if handle.data().refcount.load(Ordering::Relaxed) == 1 {
             fence(Ordering::Acquire);
@@ -124,6 +178,7 @@ impl<T> RcHandle<T> {
 }
 
 impl<T> Drop for RcHandle<T> {
+    /// Returns an object to the pool if there are no other handles.
     fn drop(&mut self) {
         if self.data().refcount.fetch_sub(1, Ordering::Release) == 1 {
             fence(Ordering::Acquire);
