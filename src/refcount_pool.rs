@@ -215,8 +215,12 @@ impl<T> RcHandle<T> {
 impl<T> Clone for RcHandle<T> {
     /// Increments the reference count of the underlying object and returns a new handle.
     fn clone(&self) -> Self {
-        self.data().refcount.fetch_add(1, Ordering::Relaxed);
-
+        let old_count = self.data().refcount.fetch_add(1, Ordering::Relaxed);
+        // Guard against refcount overflow (e.g. via `mem::forget`-ed clones), which
+        // would wrap the count and free the node while references are alive.
+        if old_count > isize::MAX as usize {
+            std::process::abort();
+        }
         RcHandle {
             data: self.data,
             pool: self.pool.clone(),
