@@ -184,7 +184,8 @@ impl<T> RcPool<T> {
                 pool: Arc::clone(self),
             })
             .inspect(|handle| {
-                assert_eq!(handle.data().refcount.fetch_add(1, Ordering::Relaxed), 0);
+                debug_assert_eq!(handle.data().refcount.load(Ordering::Relaxed), 0);
+                handle.data().refcount.store(1, Ordering::Relaxed);
             })
     }
 
