@@ -55,19 +55,28 @@ struct RcPoolNode<T> {
 ///
 /// # Implementation notes
 ///
-/// # Address stability
+/// The pool stores all objects in a fixed heap-allocated array of nodes. Each node contains one
+/// pooled object and an atomic reference counter tracking how many live handles currently point to
+/// that object.
 ///
-/// Pooled objects are stored in a fixed heap allocation owned by the pool. After the pool has been
-/// created, handles only move pointers to these objects; the underlying object slots are not moved
-/// until the pool is dropped.
+/// A lock-free MPMC bounded channel is used as a freelist of currently available nodes. The channel
+/// only stores pointers to nodes in the backing array. Consequently, acquiring, cloning, and
+/// returning handles does not move the underlying objects and performs no heap allocation after
+/// pool creation.
 ///
-/// This gives pooled objects stable addresses for the lifetime of the pool, which can be useful for
-/// address-sensitive data structures or external APIs that cache object addresses.
-///
-/// However, this is not a pinning API. In particular, [`RcHandle::get_mut`] returns `&mut T`,
-/// which allows safe code to move or replace the value stored in the slot. Besides, the objects are
+/// The pool is instantiated and accessed through an `Arc` which is cloned and kept in every object
+/// handle. This keeps the backing array alive until all handles have been dropped. It is safe to call
+/// [`try_get`](RcPool::try_get) from multiple threads concurrently, and handles can be cloned, moved
+/// across threads, and dropped from any thread, at any time. Besides, the objects are
 /// moved inside the heap allocation in the [`RcPool::new`] constructor. Their address is only stable
 /// *after* the pool is initialized.
+///
+/// # Address stability
+///
+/// The fixed backing array gives pooled objects stable addresses after pool creation. This can be
+/// useful for address-sensitive objects or external APIs that cache object addresses. However, this
+/// is not currently a pinning API: mutable access is exposed as `&mut T`, which allows safe code to
+/// move or replace the value stored in a node.
 ///
 /// # Example
 ///
@@ -219,8 +228,9 @@ impl<T> Deref for RcHandle<T> {
     /// Returns a shared reference to the underlying object.
     fn deref(&self) -> &T {
         // Safety: If this method is called, no mutable reference to the object exists, since one
-        // can only be obtained through `get_mut` which requires exclusive access to a unique handle.
-        // This upholds the aliasing rules.
+        // can only be obtained through `get_mut`, which requires exclusive access
+        // (i.e. it requires &mut self) and would prevent this method from being called.
+        // So the aliasing rules are upheld.
         unsafe { self.data().object.get().as_ref_unchecked() }
     }
 }
@@ -255,7 +265,7 @@ impl<T> Drop for RcHandle<T> {
 }
 
 // [`RcPool`] is not automatically `Send`/`Sync` because of the `NonNull` pointers. We need it to
-// be `Send` and `Sync' because the [`RcHandle`] instances contain an `Arc` to the pool and can be
+// be `Send` and `Sync` because the [`RcHandle`] instances contain an `Arc` to the pool and can be
 // cloned, moved to and used from different threads. This requires the pooled object type to be `Send`,
 // because the pool can be dropped (and hence the objects deallocated) by any thread.
 // `Sync` is not needed on the underlying object type because objects are never accessed
