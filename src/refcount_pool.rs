@@ -248,7 +248,10 @@ impl<T> RcHandle<T> {
             // Safety: data pointer is always non-null and valid as long as the pool instance is around
             // which it is because we hold an Arc to it, and there are no other references to the
             // object because we own the handle exclusively.
-            unsafe { Some(handle.data.as_mut().object.get_mut()) }
+            unsafe { Some(&mut *handle.data().object.get()) }
+            // Instead of: handle.data.as_mut().object.get_mut()
+            // that way we don't assert &mut over the entire RcPoolNode
+
         } else {
             None
         }
