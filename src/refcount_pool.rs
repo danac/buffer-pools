@@ -5,7 +5,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
-/// Structure used to store objects in the pool. Each object has an associated atomic
+/// Structure used to store objects in the pool. Each object has an associated atomic counter
 /// used to track the number of live handles linked to it.
 ///
 /// Nodes are accessed and mutated using raw `NonNull` pointers.
@@ -54,6 +54,20 @@ struct RcPoolNode<T> {
 ///
 ///
 /// # Implementation notes
+///
+/// # Address stability
+///
+/// Pooled objects are stored in a fixed heap allocation owned by the pool. After the pool has been
+/// created, handles only move pointers to these objects; the underlying object slots are not moved
+/// until the pool is dropped.
+///
+/// This gives pooled objects stable addresses for the lifetime of the pool, which can be useful for
+/// address-sensitive data structures or external APIs that cache object addresses.
+///
+/// However, this is not a pinning API. In particular, [`RcHandle::get_mut`] returns `&mut T`,
+/// which allows safe code to move or replace the value stored in the slot. Besides, the objects are
+/// moved inside the heap allocation in the [`RcPool::new`] constructor. Their address is only stable
+/// *after* the pool is initialized.
 ///
 /// # Example
 ///
@@ -126,7 +140,7 @@ pub struct RcHandle<T> {
 }
 
 impl<T> RcPool<T> {
-    /// Creates a pool in an `Arc`, a clone of is kept in each handle to return objects.
+    /// Creates a pool wrapped in an `Arc`.
     pub fn new(pool_size: usize, mut f: impl FnMut() -> T) -> Arc<Self> {
         let node_vec: Vec<RcPoolNode<T>> = (0..pool_size)
             .map(|_| RcPoolNode {
@@ -151,6 +165,7 @@ impl<T> RcPool<T> {
     }
 
     /// Returns a handle to an object in the pool if one is available.
+    /// Each handle keeps an `Arc` to the pool.
     pub fn try_get(self: &Arc<Self>) -> Option<RcHandle<T>> {
         self.receiver
             .try_recv()
