@@ -64,16 +64,21 @@ struct RcPoolNode<T> {
 /// returning handles does not move the underlying objects and performs no heap allocation after
 /// pool creation.
 ///
-/// The pool is instantiated and accessed through an `Arc` which is cloned and kept in every object
-/// handle. This keeps the backing array alive until all handles have been dropped. It is safe to call
-/// [`try_get`](RcPool::try_get) from multiple threads concurrently, and handles can be cloned, moved
-/// across threads, and dropped from any thread, at any time. Besides, the objects are
-/// moved inside the heap allocation in the [`RcPool::new`] constructor. Their address is only stable
-/// *after* the pool is initialized.
+/// The pool is held in an `Arc` that is cloned into every [`RcHandle`]. This keeps the backing
+/// node array alive until the last handle is dropped.
+///
+/// [`try_get`](RcPool::try_get) takes `&Arc<RcPool>`, so the pool may be shared across threads.
+/// That requires `RcPool` to be `Sync`, which in turn requires a `Sync` channel receiver.
+/// `crossbeam_channel::bounded` provides one; `std::sync::mpsc` does not (its `Receiver` is
+/// `!Sync`), so the freelist cannot be built on `std::mpsc` if the pool is to live behind `Arc`.
+///
+/// It is safe to call [`try_get`](RcPool::try_get) from multiple threads concurrently. Handles
+/// may be cloned, moved across threads, and dropped from any thread.
 ///
 /// # Address stability
 ///
-/// The fixed backing array gives pooled objects stable addresses after pool creation. This can be
+/// The fixed backing array gives pooled objects stable addresses after pool creation (the objects are
+/// moved once inside the heap allocation in the [`RcPool::new`] constructor). This can be
 /// useful for address-sensitive objects or external APIs that cache object addresses. However, this
 /// is not currently a pinning API: mutable access is exposed as `&mut T`, which allows safe code to
 /// move or replace the value stored in a node.

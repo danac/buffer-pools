@@ -23,7 +23,7 @@ use std::sync::Arc;
 ///
 /// ```text
 ///                    ┌─────────────┐
-///              ┌────►│   RcPool    │
+///              ┌────►│ UniquePool  │
 ///              │     └──────┬──────┘
 ///              │            │
 ///              │            ▼
@@ -37,12 +37,21 @@ use std::sync::Arc;
 ///                    └─────────────┘
 /// ```
 ///
-/// # Implementation note
+/// # Implementation notes
 ///
-/// The pool is backed by a lock-free MPMC bounded channel used as a freelist. The pool is
-/// instantiated and accessed through an `Arc` which is cloned and kept in every object handle.
-/// Consequently, it is safe to call [`UniquePool::try_get`] from multiple threads concurrently, and
-/// object handles can be freely moved across threads and dropped by any thread, at any time.
+/// The pool is backed by a lock-free MPMC bounded channel used as a freelist.
+///
+/// The pool is held in an `Arc` that is cloned into every [`UniqueHandle`]. This keeps the pool
+/// alive until the last handle is dropped.
+///
+/// [`try_get`](UniquePool::try_get) takes `&Arc<UniquePool>`, so the pool may be shared across
+/// threads. That requires `UniquePool` to be `Sync`, which in turn requires a `Sync` channel
+/// receiver. `crossbeam_channel::bounded` provides one; `std::sync::mpsc` does not (its
+/// `Receiver` is `!Sync`), so the freelist cannot be built on `std::sync::mpsc` if the pool is to live
+/// behind `Arc`.
+///
+/// It is safe to call [`try_get`](UniquePool::try_get) from multiple threads concurrently.
+/// Handles cannot be cloned, but may be moved across threads and dropped from any thread.
 ///
 /// # Warning
 ///
