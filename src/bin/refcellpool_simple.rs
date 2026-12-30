@@ -60,12 +60,12 @@ impl<T> FreeList<T> {
 
 impl<T> FreeListNode<T> {
     // Access the data immutably
-    pub fn data(&self) -> std::cell::Ref<T> {
+    pub fn data(&self) -> std::cell::Ref<'_, T> {
         std::cell::Ref::map(self.node.borrow(), |node| &node.data)
     }
 
     // Access the data mutably
-    pub fn data_mut(&self) -> std::cell::RefMut<T> {
+    pub fn data_mut(&self) -> std::cell::RefMut<'_, T> {
         std::cell::RefMut::map(self.node.borrow_mut(), |node| &mut node.data)
     }
 
@@ -104,7 +104,6 @@ impl<T> Drop for FreeListNode<T> {
         }
     }
 }
-
 
 // Example usage - now truly allocation-free after setup!
 fn main() {
@@ -154,7 +153,12 @@ fn main() {
         let node = FreeList::pop(freelist.clone()).unwrap();
         *node.data_mut() = i * 10;
         let clone = node.clone();
-        println!("Iteration {}: data = {:?}, refs = {}", i, *clone.data(), clone.ref_count());
+        println!(
+            "Iteration {}: data = {:?}, refs = {}",
+            i,
+            *clone.data(),
+            clone.ref_count()
+        );
         // Both node and clone dropped here, returning to freelist
     }
 

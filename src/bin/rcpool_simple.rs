@@ -8,7 +8,7 @@ struct Object {
 
 fn main() -> Result<(), &'static str> {
     let pool = RcPool::new(10, || Object {
-        data: Vec::with_capacity(10)
+        data: Vec::with_capacity(10),
     });
     let mut handle = pool.try_get().ok_or("Failed to get object")?;
     RcHandle::get_mut(&mut handle)
